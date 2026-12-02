@@ -221,6 +221,7 @@ async function pollTelegram() {
         const msg = operatorMessage(m);
         if (!msg) continue;
         addMessage(visitorId, msg);
+        cancelAi(visitorId);
         // Менеджер ответил сам: ассистент замолкает в этом диалоге.
         const v = getVisitor(visitorId);
         const wasAi = ai.enabled && v.mode !== 'human';
@@ -251,15 +252,39 @@ async function toTopic(visitorId, text, extra) {
   return tg('sendMessage', Object.assign({ chat_id: GROUP_ID, message_thread_id: topicId, text, link_preview_options: { is_disabled: true } }, extra));
 }
 
+// Бот подключается, только если менеджер не ответил за BOT_DELAY_SEC секунд.
+// Когда бот уже ведёт диалог (последний ответ был его), он отвечает сразу.
+const BOT_DELAY_MS = Number(process.env.BOT_DELAY_SEC || 20) * 1000;
+const waitingTimers = new Map(); // посетитель -> таймер ожидания менеджера
+
+function botInDialog(v) {
+  for (let i = v.msgs.length - 1; i >= 0; i--) {
+    if (v.msgs[i].from !== 'visitor') return Boolean(v.msgs[i].ai);
+  }
+  return false;
+}
+
 function scheduleAi(visitorId) {
   if (thinking.has(visitorId)) {
     again.add(visitorId);
     return;
   }
-  thinking.add(visitorId);
-  wake(visitorId);
-  // Небольшая пауза: если посетитель пишет несколькими сообщениями подряд, ответим на все сразу.
-  setTimeout(() => runAi(visitorId), 1500);
+  if (waitingTimers.has(visitorId)) return; // уже ждём менеджера с первого сообщения
+  // Короткая пауза, если бот уже в диалоге: несколько сообщений подряд получат один ответ.
+  const delay = botInDialog(getVisitor(visitorId)) ? 1500 : BOT_DELAY_MS;
+  const timer = setTimeout(() => {
+    waitingTimers.delete(visitorId);
+    if (thinking.has(visitorId)) return again.add(visitorId);
+    thinking.add(visitorId);
+    wake(visitorId); // посетитель увидит «печатает…»
+    runAi(visitorId);
+  }, delay);
+  waitingTimers.set(visitorId, timer);
+}
+
+function cancelAi(visitorId) {
+  clearTimeout(waitingTimers.get(visitorId));
+  waitingTimers.delete(visitorId);
 }
 
 async function runAi(visitorId) {
@@ -443,7 +468,7 @@ async function handle(req, res) {
     }
     if (useAi) scheduleAi(visitor);
     else if (tgError) return send(res, 502, { error: 'telegram', msg });
-    return send(res, 200, { msg, ai: useAi });
+    return send(res, 200, { msg });
   }
 
   if (p === '/api/poll' && req.method === 'GET') {
