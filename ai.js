@@ -65,7 +65,7 @@ function knowledge(query) {
 
   const manual = kbCache.files.filter(({ f }) => f !== 'site.md').map(({ text }) => text).join('\n\n');
   const site = kbCache.files.find(({ f }) => f === 'site.md')?.text || '';
-  return [manual.length <= 5500 ? manual : relevantSections(manual, query, 5500), relevantSections(site, query, 2200)]
+  return [manual.length <= 5500 ? manual : relevantSections(manual, query, 5500), relevantSections(site, query, 3500)]
     .filter(Boolean).join('\n\n---\n\n');
 }
 
@@ -99,6 +99,23 @@ function stems(text) {
 
 const STOP = new Set(['здрав', 'добры', 'добро', 'спаси', 'пожал', 'можно', 'сколь', 'стоит', 'какая', 'какой', 'какие', 'есть', 'нужн', 'нужно', 'хочу', 'хотел', 'подск', 'скажи', 'цена', 'цены', 'для', 'что', 'как', 'вас', 'нас', 'это', 'или', 'мне', 'под', 'при', 'без', 'еще']);
 
+// Заголовок раздела и строки, где встречаются слова вопроса (с соседними строками).
+function excerpt(body, words, maxChars) {
+  const lines = body.split('\n');
+  const keep = new Set([0, 1]);
+  lines.forEach((line, i) => {
+    const w = stems(line);
+    if (words.some((word) => w.has(word))) for (let j = i - 1; j <= i + 2; j++) if (j >= 0 && j < lines.length) keep.add(j);
+  });
+  let out = '';
+  for (const i of [...keep].sort((a, b) => a - b)) {
+    const next = out ? out + '\n' + lines[i] : lines[i];
+    if (next.length > maxChars) break;
+    out = next;
+  }
+  return out;
+}
+
 function relevantSections(text, query, maxChars) {
   const words = [...stems(query)].filter((word) => !STOP.has(word));
   const sections = text.split(/(?=^## )/m).map((body) => {
@@ -109,8 +126,11 @@ function relevantSections(text, query, maxChars) {
   }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score);
   let selected = '';
   for (const { body } of sections) {
-    const next = selected ? selected + '\n\n' + body : body;
-    if (next.length <= maxChars) selected = next;
+    const room = maxChars - (selected ? selected.length + 2 : 0);
+    if (room < 200) break;
+    // Длинную страницу не выбрасываем целиком, а берём из неё строки по теме вопроса.
+    const part = body.length <= room ? body : excerpt(body, words, room);
+    if (part) selected = selected ? selected + '\n\n' + part : part;
   }
   return selected;
 }
