@@ -192,7 +192,11 @@ async function complete(messages) {
     ),
     signal: AbortSignal.timeout(45000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // Текст ошибки нужен в журнале: по нему видно, что не так с ключом, каталогом или оплатой.
+    const body = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+    throw new Error(`HTTP ${res.status} ${body}`);
+  }
   const data = await res.json().catch(() => { throw new Error('некорректный ответ API'); });
   const text = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
   if (!text) throw new Error('пустой ответ модели');
