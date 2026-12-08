@@ -314,11 +314,15 @@ async function runAi(visitorId) {
     const lastMessage = v.msgs.at(-1);
     if (lastMessage?.from !== 'visitor') return;
     let reply = simple.requestsHuman(lastMessage.text) ? simple.humanReply() : null;
+    // Экономия: очевидные ответы из базы знаний и повторы уже заданных вопросов — без нейросети.
+    if (!reply && ai.useLlm) reply = simple.quickReply(v) || cachedReply(v);
+    let fromLlm = false;
     if (!reply && ai.useLlm && !(v.flow && v.flow.step !== 'more') && reserveLlmRequest()) {
       try {
         const messages = [{ role: 'system', content: ai.systemPrompt(v) }].concat(ai.history(v));
         reply = ai.parseReply(await ai.complete(messages));
         if (!reply.text && !reply.lead && !reply.handoff) reply = null;
+        else fromLlm = true;
       } catch (e) {
         // Нейросеть недоступна (лимит, сеть): отвечает простой бот.
         console.error('ИИ:', e.message);
@@ -326,6 +330,7 @@ async function runAi(visitorId) {
       }
       if (!ai.isActive(v) || v.msgs.at(-1) !== lastMessage) return;
       if (reply) v.flow = null;
+      if (fromLlm) rememberReply(v, reply);
     }
     if (!reply) reply = simple.reply(v);
     if (reply.handoff) {
@@ -337,7 +342,7 @@ async function runAi(visitorId) {
     save();
     if (reply.text) {
       addMessage(visitorId, { from: 'op', ai: true, text: reply.text, html: ai.toHtml(reply.text, escapeHtml) });
-      await toTopic(visitorId, '🤖 ' + ai.toPlain(reply.text)).catch((e) => console.error('Telegram:', e.message));
+      await toTopic(visitorId, '🤖 ' + (reply.source ? `(${reply.source}) ` : '') + ai.toPlain(reply.text)).catch((e) => console.error('Telegram:', e.message));
     }
     if (reply.lead) await sendLead(visitorId, reply.lead);
     if (reply.handoff) {
@@ -350,6 +355,41 @@ async function runAi(visitorId) {
     wake(visitorId);
     if (again.delete(visitorId)) scheduleAi(visitorId);
   }
+}
+
+// ---------- Кэш ответов нейросети ----------
+// Если первым сообщением задают вопрос, на который нейросеть уже отвечала (те же слова),
+// берём прошлый ответ. Кэш сбрасывается, когда меняется база знаний, и живёт 7 дней.
+const CACHE_TTL = 7 * 24 * 3600e3;
+const CACHE_MAX = 500;
+
+function cacheKey(v) {
+  // Приветствия и «спасибо» не считаем контекстом: «Здравствуйте» + вопрос — тоже первый вопрос.
+  const visitorMsgs = v.msgs.filter((m) => m.from === 'visitor' && !simple.isSmallTalk(m.text));
+  if (visitorMsgs.length !== 1 || v.lead) return null; // только вопрос без предыдущего контекста
+  const words = String(visitorMsgs[0].text || '').toLowerCase().replace(/ё/g, 'е').match(/[a-zа-я0-9]+/g) || [];
+  if (!words.length || words.length > 15) return null;
+  return words.join(' ');
+}
+
+function cachedReply(v) {
+  const key = cacheKey(v);
+  const hit = key && db.aiCache && db.aiCache[key];
+  if (!hit || hit.kb !== ai.kbVersion() || Date.now() - hit.at > CACHE_TTL) return null;
+  return { text: hit.text, source: 'кэш' };
+}
+
+function rememberReply(v, reply) {
+  const key = cacheKey(v);
+  if (!key || !reply.text || reply.lead || reply.handoff) return;
+  db.aiCache = db.aiCache || {};
+  db.aiCache[key] = { text: reply.text, kb: ai.kbVersion(), at: Date.now() };
+  const keys = Object.keys(db.aiCache);
+  if (keys.length > CACHE_MAX) {
+    keys.sort((a, b) => db.aiCache[a].at - db.aiCache[b].at);
+    for (const k of keys.slice(0, keys.length - CACHE_MAX)) delete db.aiCache[k];
+  }
+  save();
 }
 
 let lastAiError = 0;

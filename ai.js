@@ -36,6 +36,9 @@ const DEFAULT_LLM_DAILY_LIMIT = IS_YANDEX ? 100 : 0;
 const configuredDailyLimit = Number(process.env.LLM_DAILY_LIMIT || DEFAULT_LLM_DAILY_LIMIT);
 const LLM_DAILY_LIMIT = Number.isSafeInteger(configuredDailyLimit) && configuredDailyLimit >= 0
   ? configuredDailyLimit : DEFAULT_LLM_DAILY_LIMIT;
+// Сколько текста базы знаний отправлять нейросети (меньше текста — дешевле ответ).
+const KB_MANUAL = Number(process.env.LLM_KB_CHARS || 3500);
+const KB_SITE = Number(process.env.LLM_SITE_CHARS || 2000);
 const RESUME_HOURS = Number(process.env.AI_RESUME_HOURS || 12);
 
 const BOT_MODE = (process.env.BOT_MODE || (API_KEY ? 'ai' : 'off')).toLowerCase();
@@ -65,7 +68,7 @@ function knowledge(query) {
 
   const manual = kbCache.files.filter(({ f }) => f !== 'site.md').map(({ text }) => text).join('\n\n');
   const site = kbCache.files.find(({ f }) => f === 'site.md')?.text || '';
-  return [manual.length <= 5500 ? manual : relevantSections(manual, query, 5500), relevantSections(site, query, 3500)]
+  return [manual.length <= KB_MANUAL ? manual : relevantSections(manual, query, KB_MANUAL), relevantSections(site, query, KB_SITE)]
     .filter(Boolean).join('\n\n---\n\n');
 }
 
@@ -155,7 +158,7 @@ function productLine(p) {
 function catalogContext(recent) {
   const { categories = [], products = [] } = catalog();
   if (!products.length && !categories.length) return '';
-  const found = productsFor(recent, IS_YANDEX ? 5 : 12);
+  const found = productsFor(recent, IS_YANDEX ? 4 : 12);
   let out = '\n\nКАТАЛОГ (из ' + products.length + ' товаров на сайте)\n';
   if (!IS_YANDEX && categories.length) out += 'Разделы: ' + categories.slice(0, 60).map((c) => `${c.name} — ${c.url}`).join('; ') + '\n';
   out += found.length
@@ -206,7 +209,7 @@ async function complete(messages) {
     headers,
     body: JSON.stringify(
       Object.assign(
-        { model: MODEL, messages, temperature: 0.3, max_tokens: IS_YANDEX ? 600 : 1000 },
+        { model: MODEL, messages, temperature: 0.3, max_tokens: IS_YANDEX ? 400 : 1000 },
         // У Gemini 2.5 Flash «размышления» съедают лимит ответа и время: для чата они не нужны.
         PROVIDER === 'gemini' && /2\.5-flash/.test(MODEL) ? { reasoning_effort: 'none' } : {}
       )
@@ -295,11 +298,11 @@ function underLimit(v) {
 
 function history(v) {
   const out = [];
-  for (const m of v.msgs.slice(IS_YANDEX ? -8 : -30)) {
+  for (const m of v.msgs.slice(IS_YANDEX ? -6 : -30)) {
     const role = m.from === 'visitor' ? 'user' : 'assistant';
     let content = m.from === 'visitor' ? m.text : m.text || htmlToText(m.html) || (m.file ? `[файл: ${m.file.name}]` : '');
     if (!content) continue;
-    if (IS_YANDEX && m !== v.msgs.at(-1)) content = content.slice(0, 650);
+    if (IS_YANDEX && m !== v.msgs.at(-1)) content = content.slice(0, 400);
     const last = out[out.length - 1];
     if (last && last.role === role) last.content += '\n' + content;
     else out.push({ role, content });
@@ -308,4 +311,9 @@ function history(v) {
   return out;
 }
 
-module.exports = { enabled, useLlm, BOT_MODE, KNOWLEDGE_DIR, LLM_DAILY_LIMIT, stems, productLine, htmlToText, catalog, productsFor, MODEL, API_URL, knowledge, systemPrompt, complete, parseReply, toHtml, toPlain, isActive, underLimit, history };
+function kbVersion() {
+  knowledge();
+  return kbCache.key;
+}
+
+module.exports = { kbVersion, enabled, useLlm, BOT_MODE, KNOWLEDGE_DIR, LLM_DAILY_LIMIT, stems, productLine, htmlToText, catalog, productsFor, MODEL, API_URL, knowledge, systemPrompt, complete, parseReply, toHtml, toPlain, isActive, underLimit, history };
