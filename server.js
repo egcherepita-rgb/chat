@@ -256,6 +256,17 @@ async function toTopic(visitorId, text, extra) {
 // Когда бот уже ведёт диалог (последний ответ был его), он отвечает сразу.
 const BOT_DELAY_MS = Number(process.env.BOT_DELAY_SEC || 20) * 1000;
 const waitingTimers = new Map(); // посетитель -> таймер ожидания менеджера
+const budgetDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' });
+
+function reserveLlmRequest() {
+  if (!ai.LLM_DAILY_LIMIT) return true;
+  const day = budgetDay.format(new Date());
+  if (db.llmUsage?.day !== day) db.llmUsage = { day, count: 0 };
+  if (db.llmUsage.count >= ai.LLM_DAILY_LIMIT) return false;
+  db.llmUsage.count++;
+  save();
+  return true;
+}
 
 function botInDialog(v) {
   for (let i = v.msgs.length - 1; i >= 0; i--) {
@@ -291,20 +302,28 @@ async function runAi(visitorId) {
   const v = getVisitor(visitorId);
   try {
     if (!ai.isActive(v) || !ai.underLimit(v)) return;
-    let reply = null;
-    if (ai.useLlm && !(v.flow && v.flow.step !== 'more')) {
-      v.flow = null;
+    const lastMessage = v.msgs.at(-1);
+    if (lastMessage?.from !== 'visitor') return;
+    let reply = simple.requestsHuman(lastMessage.text) ? simple.humanReply() : null;
+    if (!reply && ai.useLlm && !(v.flow && v.flow.step !== 'more') && reserveLlmRequest()) {
       try {
         const messages = [{ role: 'system', content: ai.systemPrompt(v) }].concat(ai.history(v));
         reply = ai.parseReply(await ai.complete(messages));
+        if (!reply.text && !reply.lead && !reply.handoff) reply = null;
       } catch (e) {
         // Нейросеть недоступна (лимит, сеть): отвечает простой бот.
         console.error('ИИ:', e.message);
-        noteAiError(visitorId, e);
+        noteAiError(visitorId);
       }
+      if (!ai.isActive(v) || v.msgs.at(-1) !== lastMessage) return;
+      if (reply) v.flow = null;
     }
     if (!reply) reply = simple.reply(v);
-    if (!ai.isActive(v)) return; // пока бот думал, ответил менеджер
+    if (reply.handoff) {
+      v.mode = 'human';
+      v.humanAt = Date.now();
+      v.flow = null;
+    }
     v.aiCount = (v.aiCount || 0) + 1;
     save();
     if (reply.text) {
@@ -313,9 +332,6 @@ async function runAi(visitorId) {
     }
     if (reply.lead) await sendLead(visitorId, reply.lead);
     if (reply.handoff) {
-      v.mode = 'human';
-      v.humanAt = Date.now();
-      save();
       await toTopic(visitorId, '🙋 Посетитель просит живого менеджера. Ассистент замолчал, ответьте в этой теме.\nВернуть ассистента: /bot').catch(() => {});
     }
   } catch (e) {
@@ -328,11 +344,11 @@ async function runAi(visitorId) {
 }
 
 let lastAiError = 0;
-function noteAiError(visitorId, e) {
+function noteAiError(visitorId) {
   // Пишем в тему не чаще раза в час, чтобы не засорять группу.
   if (Date.now() - lastAiError < 3600e3) return;
   lastAiError = Date.now();
-  toTopic(visitorId, '⚠️ Нейросеть недоступна (' + e.message.slice(0, 200) + '). Пока отвечает простой бот по ключевым словам.').catch(() => {});
+  toTopic(visitorId, '⚠️ Нейросеть недоступна. Пока отвечает простой бот по ключевым словам. Подробности в журнале сервера.').catch(() => {});
 }
 
 async function sendLead(visitorId, lead) {
@@ -555,7 +571,8 @@ tg('deleteWebhook')
   .then(() => tg('getMe'))
   .then((me) => {
     console.log(`Бот @${me.username} подключён, группа ${GROUP_ID}`);
-    if (ai.useLlm) console.log(`Бот: нейросеть ${ai.MODEL} (${ai.API_URL}), запасной вариант — простой бот`);
+    if (ai.useLlm) console.log(`Бот: нейросеть ${ai.MODEL}, лимит запросов в сутки: ${ai.LLM_DAILY_LIMIT || 'отключён'}`);
+    else if (ai.BOT_MODE === 'ai') console.warn('Бот: настройки нейросети неполные, работает простой режим. Проверьте раздел LLM в .env.');
     else if (ai.enabled) console.log('Бот: простой режим без нейросети (ответы по ключевым словам, сбор заявок)');
     else console.log('Бот выключен (BOT_MODE=off): отвечают только менеджеры');
     if (ai.enabled) {

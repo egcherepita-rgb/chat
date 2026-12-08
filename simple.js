@@ -7,9 +7,10 @@ const path = require('path');
 const ai = require('./ai');
 
 const LEAD_RE = /расч[её]т|просч|посчита|проект|замер|дизайн|заказ|оформ|купить|перезвон|позвон|свяж|консульт|менеджер|оператор|человек|смет/i;
+const WHERE_TO_BUY_RE = /где\s+(?:можно\s+)?(?:купить|приобрести)/i;
 const GREETING_RE = /^(здравствуй|здрасьте|добр|привет|хай|hello|hi|день добрый|доброго)/i;
 const THANKS_RE = /^(спасибо|благодар|ок|окей|хорошо|понял|ясно)/i;
-const HUMAN_RE = /(живо(й|го)|настоящ).*(человек|оператор|менеджер)|позовите|соедин/i;
+const HUMAN_RE = /(?:жив[а-яё]*|настоящ[а-яё]*)\s+(?:человек|оператор|менеджер)|(?:позовите|пригласите|позвать|соедините|переключите|поговорить|связаться|передайте|дайте)[^.!?\n]{0,40}(?:человек|оператор|менеджер)/i;
 const PHONE_RE = /(\+?\d[\d\s()\-]{8,}\d)/;
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.]+/;
 const TG_RE = /(^|\s)@[A-Za-z0-9_]{4,}|t\.me\/\w+/i;
@@ -99,6 +100,7 @@ const SAY = {
 function reply(v) {
   const visitorMsgs = v.msgs.filter((m) => m.from === 'visitor');
   const text = (visitorMsgs[visitorMsgs.length - 1] || {}).text || '';
+  const asksWhereToBuy = WHERE_TO_BUY_RE.test(text);
   if (v.flow && v.flow.step === 'more' && (/\?/.test(text) || bestSection(text) || LEAD_RE.test(text))) v.flow = null;
   const flow = v.flow;
 
@@ -130,11 +132,11 @@ function reply(v) {
     return { text: SAY.done(flow.name), lead: { name: flow.name, contact: flow.contact, city: flow.city, request: flow.request } };
   }
 
-  if (HUMAN_RE.test(text)) return { text: SAY.handoff, handoff: true };
+  if (requestsHuman(text)) return humanReply();
 
   // Посетитель сам оставил контакт или хочет расчёт: начинаем сбор заявки.
   const contact = findContact(text);
-  if ((LEAD_RE.test(text) && !v.lead) || (contact && !v.lead)) {
+  if (!v.lead && (contact || (LEAD_RE.test(text) && !asksWhereToBuy))) {
     v.flow = { step: 'name', name: '', contact, city: '', request: text.slice(0, 300) };
     if (contact) return (v.flow.step = 'name'), { text: 'Спасибо, контакт записал! Как к вам обращаться?' };
     const found = ai.productsFor(text, 3);
@@ -142,7 +144,8 @@ function reply(v) {
     return { text: prices + SAY.askName };
   }
 
-  const section = bestSection(text);
+  const purchaseSection = asksWhereToBuy && sections().find(({ title }) => title === 'Где купить');
+  const section = purchaseSection || bestSection(text);
   const products = ai.productsFor(text, 4);
   if (section || products.length) {
     let out = section ? trimBody(section.body) : '';
@@ -160,4 +163,12 @@ function reply(v) {
   return { text: SAY.unknown };
 }
 
-module.exports = { reply, findContact, sections };
+function requestsHuman(text) {
+  return HUMAN_RE.test(text);
+}
+
+function humanReply() {
+  return { text: SAY.handoff, handoff: true };
+}
+
+module.exports = { reply, findContact, sections, requestsHuman, humanReply };
