@@ -268,6 +268,15 @@ function reserveLlmRequest() {
   return true;
 }
 
+// «Печатает…» показываем, только пока бот готовит ответ и последнее сообщение — от посетителя.
+// Иначе ответ уже пришёл, а индикатор висел до следующего опроса (до 25 секунд).
+function isTyping(visitorId) {
+  if (!thinking.has(visitorId)) return false;
+  const v = db.visitors[visitorId];
+  const last = v && v.msgs[v.msgs.length - 1];
+  return Boolean(last && last.from === 'visitor');
+}
+
 function botInDialog(v) {
   for (let i = v.msgs.length - 1; i >= 0; i--) {
     if (v.msgs[i].from !== 'visitor') return Boolean(v.msgs[i].ai);
@@ -492,7 +501,7 @@ async function handle(req, res) {
     const after = Number(url.searchParams.get('after') || 0);
     if (!VISITOR_RE.test(visitor)) return send(res, 400, { error: 'bad request' });
     const ready = messagesAfter(visitor, after);
-    if (ready.length || url.searchParams.get('wait') !== '1') return send(res, 200, { msgs: ready, typing: thinking.has(visitor) });
+    if (ready.length || url.searchParams.get('wait') !== '1') return send(res, 200, { msgs: ready, typing: isTyping(visitor) });
     let done = false;
     const finish = () => {
       if (done) return;
@@ -500,7 +509,7 @@ async function handle(req, res) {
       clearTimeout(timer);
       const set = waiters.get(visitor);
       if (set) set.delete(finish);
-      send(res, 200, { msgs: messagesAfter(visitor, after), typing: thinking.has(visitor) });
+      send(res, 200, { msgs: messagesAfter(visitor, after), typing: isTyping(visitor) });
     };
     const timer = setTimeout(finish, POLL_TIMEOUT_MS);
     if (!waiters.has(visitor)) waiters.set(visitor, new Set());
