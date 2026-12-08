@@ -171,4 +171,42 @@ function humanReply() {
   return { text: SAY.handoff, handoff: true };
 }
 
-module.exports = { reply, findContact, sections, requestsHuman, humanReply };
+// Ответ без нейросети, когда он и так очевиден (экономия запросов к ИИ):
+// приветствие, «спасибо/ок» или короткий вопрос, который точно совпадает с разделом базы знаний.
+const PURE_GREETING_RE = /^(здравствуй(те)?|здрасьте|привет(ствую)?|добр(ый|ое|ого)\s+(день|утро|вечер|дня|утра|вечера)|день добрый|доброго времени суток|hello|hi)[\s!.,)]*$/i;
+const PURE_THANKS_RE = /^(спасибо|благодарю|спс|ок|окей|ok|хорошо|понял|поняла|ясно|понятно)(\s*(большое|огромное|вам|за помощь|за ответ))*[\s!.,)]*$/i;
+
+function quickReply(v) {
+  if (v.flow) return null;
+  const visitorMsgs = v.msgs.filter((m) => m.from === 'visitor');
+  const text = ((visitorMsgs[visitorMsgs.length - 1] || {}).text || '').trim();
+  if (PURE_GREETING_RE.test(text)) return { text: SAY.hello, source: 'база' };
+  if (PURE_THANKS_RE.test(text)) {
+    // На «спасибо» отвечаем вежливо, на «ок / понял» — молчим.
+    return /^(спасибо|благодарю|спс)/i.test(text) ? { text: 'Пожалуйста! Если появятся вопросы, пишите.', source: 'база' } : { text: '' };
+  }
+  if (LEAD_RE.test(text) || findContact(text)) return null; // заявку лучше ведёт нейросеть
+  const words = [...ai.stems(text)].filter((w) => !STOP.has(w));
+  if (!words.length || words.length > 6) return null;
+  // Раздел, в заголовке или ключевых словах которого есть минимум 2 слова вопроса и большая их часть.
+  const scored = sections()
+    .map((s) => ({ s, hits: words.filter((w) => s.head.has(w)).length }))
+    .sort((a, b) => b.hits - a.hits);
+  const [best, second] = scored;
+  if (!best || best.hits < Math.min(2, words.length) || best.hits < words.length * 0.6) return null;
+  if (second && second.hits === best.hits) return null; // неоднозначно — пусть отвечает нейросеть
+  // Из длинного раздела показываем только строки по теме вопроса.
+  let body = best.s.body;
+  if (body.length > 400) {
+    const lines = body.split('\n').filter((l) => words.some((w) => ai.stems(l).has(w)));
+    if (lines.length && lines.length < body.split('\n').length) body = lines.join('\n');
+  }
+  return { text: trimBody(body), source: 'база' };
+}
+
+function isSmallTalk(text) {
+  const t = String(text || '').trim();
+  return PURE_GREETING_RE.test(t) || PURE_THANKS_RE.test(t);
+}
+
+module.exports = { isSmallTalk, quickReply, reply, findContact, sections, requestsHuman, humanReply };
