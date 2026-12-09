@@ -5,3 +5,5 @@ node_modules/
 # База знаний, которую собирает node scrape.js на сервере
 knowledge/site.md
 knowledge/catalog.json
+knowledge/feed.json
+knowledge/feed.json.tmp

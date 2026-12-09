@@ -616,6 +616,8 @@ http
   )
   .listen(PORT, HOST, () => console.log(`Чат запущен на http://${HOST}:${PORT}`));
 
+if (ai.enabled) require('./feed').startAutoRefresh();
+
 tg('deleteWebhook')
   .then(() => tg('getMe'))
   .then((me) => {
