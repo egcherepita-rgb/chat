@@ -74,20 +74,46 @@ function knowledge(query) {
 
 // ---------- Каталог товаров (knowledge/catalog.json из scrape.js) ----------
 
-let catCache = { mtime: 0, data: { categories: [], products: [] } };
-function catalog() {
-  const file = path.join(KNOWLEDGE_DIR, 'catalog.json');
+// Товары: фид (knowledge/feed.json из feed.js — точные данные и розничные цены)
+// плюс то, что собрал scrape.js (knowledge/catalog.json — там есть ссылки на карточки).
+let catCache = { key: '', data: { categories: [], products: [] } };
+const normName = (n) => String(n || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
+
+function readJson(file) {
   try {
-    const mtime = fs.statSync(file).mtimeMs;
-    if (mtime !== catCache.mtime) {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      for (const p of data.products || []) p._words = stems([p.name, p.category, p.desc].join(' '));
-      catCache = { mtime, data };
-      console.log(`Каталог: ${(data.products || []).length} товаров`);
-    }
+    return { mtime: fs.statSync(file).mtimeMs, data: JSON.parse(fs.readFileSync(file, 'utf8')) };
   } catch (e) {
-    if (e.code !== 'ENOENT') console.error('catalog.json:', e.message);
+    if (e.code !== 'ENOENT') console.error(path.basename(file) + ':', e.message);
+    return { mtime: 0, data: null };
   }
+}
+
+function catalog() {
+  const statOr0 = (f) => {
+    try {
+      return fs.statSync(f).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
+  const catFile = path.join(KNOWLEDGE_DIR, 'catalog.json');
+  const feedFile = path.join(KNOWLEDGE_DIR, 'feed.json');
+  const key = statOr0(catFile) + '|' + statOr0(feedFile);
+  if (key === catCache.key) return catCache.data;
+
+  const scraped = readJson(catFile).data || {};
+  const feed = readJson(feedFile).data || {};
+  const urls = new Map((scraped.products || []).map((p) => [normName(p.name), p.url]));
+  let products;
+  if ((feed.products || []).length) {
+    products = feed.products.map((p) => Object.assign({}, p, { url: urls.get(normName(p.name)) || '' }));
+    // Товары с сайта, которых нет в фиде, тоже оставляем.
+    const inFeed = new Set(products.map((p) => normName(p.name)));
+    for (const p of scraped.products || []) if (!inFeed.has(normName(p.name))) products.push(p);
+  } else products = scraped.products || [];
+  for (const p of products) p._words = stems([p.name, p.category, p.desc, Object.values(p.props || {}).join(' ')].join(' '));
+  catCache = { key, data: { categories: scraped.categories || [], products } };
+  console.log(`Каталог: ${products.length} товаров${(feed.products || []).length ? ` (из фида ${feed.products.length})` : ''}`);
   return catCache.data;
 }
 
@@ -151,8 +177,12 @@ function productsFor(query, limit = 12) {
 }
 
 function productLine(p) {
-  const price = typeof p.price === 'number' ? p.price.toLocaleString('ru-RU') + ' ₽' : p.price;
-  return `- ${p.name} — ${price}${p.dims ? ', ' + p.dims : ''}${p.weight ? ', ' + p.weight : ''}${p.category ? ' (раздел: ' + p.category + ')' : ''} — ${p.url}`;
+  const price = typeof p.price === 'number' ? p.price.toLocaleString('ru-RU') + ' ₽' : p.price || 'цена на сайте';
+  const props = Object.entries(p.props || {})
+    .filter(([k]) => !/упаковке|отделений|секций|кромка|перфорации/.test(k))
+    .map(([k, v]) => `${k}: ${v}`)
+    .join('; ');
+  return `- ${p.name} — ${price}${p.dims ? ', ' + p.dims : ''}${p.weight ? ', ' + p.weight : ''}${props ? ' (' + props + ')' : ''}${p.category ? ' [раздел: ' + p.category + ']' : ''}${p.url ? ' — ' + p.url : ''}`;
 }
 
 function catalogContext(recent) {
@@ -162,7 +192,7 @@ function catalogContext(recent) {
   let out = '\n\nКАТАЛОГ (из ' + products.length + ' товаров на сайте)\n';
   if (!IS_YANDEX && categories.length) out += 'Разделы: ' + categories.slice(0, 60).map((c) => `${c.name} — ${c.url}`).join('; ') + '\n';
   out += found.length
-    ? 'Возможные товары (цены из выгрузки, размеры и актуальную цену сверяй по карточке):\n' + found.map(productLine).join('\n')
+    ? 'Возможные товары (розничные цены для Москвы; размеры В×Ш×Г; в регионах цена может отличаться):\n' + found.map(productLine).join('\n')
     : 'По вопросу посетителя товары не найдены: если нужен конкретный товар, предложи раздел каталога или 3D-конфигуратор.';
   return out;
 }
