@@ -254,7 +254,7 @@ async function toTopic(visitorId, text, extra) {
 
 // Бот подключается, только если менеджер не ответил за BOT_DELAY_SEC секунд.
 // Когда бот уже ведёт диалог (последний ответ был его), он отвечает сразу.
-const BOT_DELAY_MS = Number(process.env.BOT_DELAY_SEC || 20) * 1000;
+const BOT_DELAY_MS = Number(process.env.BOT_DELAY_SEC || 30) * 1000;
 const waitingTimers = new Map(); // посетитель -> таймер ожидания менеджера
 const budgetDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' });
 
