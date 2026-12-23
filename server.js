@@ -367,6 +367,7 @@ function cacheKey(v) {
   // Приветствия и «спасибо» не считаем контекстом: «Здравствуйте» + вопрос — тоже первый вопрос.
   const visitorMsgs = v.msgs.filter((m) => m.from === 'visitor' && !simple.isSmallTalk(m.text));
   if (visitorMsgs.length !== 1 || v.lead) return null; // только вопрос без предыдущего контекста
+  if (ai.pageProduct(v.page)) return null; // ответ зависит от карточки товара, которую смотрит посетитель
   const words = String(visitorMsgs[0].text || '').toLowerCase().replace(/ё/g, 'е').match(/[a-zа-я0-9]+/g) || [];
   if (!words.length || words.length > 15) return null;
   return words.join(' ');
@@ -437,8 +438,51 @@ async function sendLead(visitorId, lead) {
   }
 }
 
+// ---------- Обучение бота из Telegram ----------
+// /kb <факт> — добавить ответ в базу знаний (knowledge/learned.md), бот учтёт его сразу;
+// /kb — показать список; /kb -3 — удалить пункт 3.
+const LEARNED_PATH = path.join(ai.KNOWLEDGE_DIR, ai.LEARNED_FILE);
+const LEARNED_HEAD = '# Ответы менеджеров\n\n## Ответы менеджеров\nКлючевые слова: уточнение, менеджер\n';
+
+function learnedItems() {
+  try {
+    return fs.readFileSync(LEARNED_PATH, 'utf8').split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+  } catch {
+    return [];
+  }
+}
+
+function learnCommand(arg) {
+  const items = learnedItems();
+  const write = (list) => {
+    fs.writeFileSync(LEARNED_PATH + '.tmp', LEARNED_HEAD + list.map((x) => '- ' + x).join('\n') + '\n');
+    fs.renameSync(LEARNED_PATH + '.tmp', LEARNED_PATH);
+  };
+  if (!arg) {
+    if (!items.length) return '📚 Ответов менеджеров пока нет. Добавить: /kb Доставка по Москве — 1–2 дня, стоимость 500 ₽.';
+    return '📚 Ответы менеджеров в базе бота:\n' + items.map((x, i) => `${i + 1}. ${x}`).join('\n') + '\n\nУдалить пункт: /kb -номер';
+  }
+  const del = arg.match(/^-\s*(\d+)$/);
+  if (del) {
+    const i = Number(del[1]) - 1;
+    if (!items[i]) return '⚠️ Нет пункта с таким номером. Список: /kb';
+    const [removed] = items.splice(i, 1);
+    write(items);
+    return '🗑 Удалено: ' + removed;
+  }
+  const fact = arg.replace(/\s+/g, ' ').slice(0, 500);
+  items.push(fact);
+  write(items);
+  return `✅ Запомнил (пункт ${items.length}). Бот будет использовать это в ответах всем посетителям.\nСписок: /kb`;
+}
+
 // Команды менеджера в теме посетителя.
 async function operatorCommand(visitorId, text) {
+  const kb = text.match(/^\/kb(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  if (kb) {
+    await toTopic(visitorId, learnCommand((kb[1] || '').trim()));
+    return true;
+  }
   const cmd = (text.match(/^\/(bot|ai|stop|human)(@\w+)?\s*$/i) || [])[1];
   if (!cmd) return false;
   const v = getVisitor(visitorId);

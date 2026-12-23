@@ -39,6 +39,9 @@ const LLM_DAILY_LIMIT = Number.isSafeInteger(configuredDailyLimit) && configured
 // Сколько текста базы знаний отправлять нейросети (меньше текста — дешевле ответ).
 const KB_MANUAL = Number(process.env.LLM_KB_CHARS || 3500);
 const KB_SITE = Number(process.env.LLM_SITE_CHARS || 2000);
+const KB_LEARNED = Number(process.env.LLM_LEARNED_CHARS || 1500);
+// Файл с ответами менеджеров: его пополняет команда /kb в теме посетителя (в git не хранится).
+const LEARNED_FILE = 'learned.md';
 const RESUME_HOURS = Number(process.env.AI_RESUME_HOURS || 12);
 
 const BOT_MODE = (process.env.BOT_MODE || (API_KEY ? 'ai' : 'off')).toLowerCase();
@@ -66,10 +69,16 @@ function knowledge(query) {
   }
   if (!IS_YANDEX || query === undefined) return kbCache.files.map(({ text }) => text).join('\n\n---\n\n');
 
-  const manual = kbCache.files.filter(({ f }) => f !== 'site.md').map(({ text }) => text).join('\n\n');
+  // Ответы менеджеров (команда /kb в Telegram) важнее остального: их отправляем по теме вопроса в первую очередь.
+  const learned = kbCache.files.find(({ f }) => f === LEARNED_FILE)?.text || '';
+  const manual = kbCache.files.filter(({ f }) => f !== 'site.md' && f !== LEARNED_FILE).map(({ text }) => text).join('\n\n');
   const site = kbCache.files.find(({ f }) => f === 'site.md')?.text || '';
-  return [manual.length <= KB_MANUAL ? manual : relevantSections(manual, query, KB_MANUAL), relevantSections(site, query, KB_SITE)]
-    .filter(Boolean).join('\n\n---\n\n');
+  const learnedPart = learned.length <= KB_LEARNED ? learned : excerpt(learned, [...stems(query)].filter((w) => !STOP.has(w)), KB_LEARNED);
+  let manualPart = manual.length <= KB_MANUAL ? manual : relevantSections(manual, query, KB_MANUAL);
+  // Ничего не нашли по словам (вопрос вроде «а у вас что есть?»): даём основные разделы,
+  // чтобы модель не отвечала «не знаю» на простые вопросы о компании.
+  if (!manualPart) manualPart = relevantSections(manual, 'о компании контакты каталог конфигуратор', Math.min(KB_MANUAL, 2500));
+  return [learnedPart, manualPart, relevantSections(site, query, KB_SITE)].filter(Boolean).join('\n\n---\n\n');
 }
 
 // ---------- Каталог товаров (knowledge/catalog.json из scrape.js) ----------
@@ -111,7 +120,7 @@ function catalog() {
     const inFeed = new Set(products.map((p) => normName(p.name)));
     for (const p of scraped.products || []) if (!inFeed.has(normName(p.name))) products.push(p);
   } else products = scraped.products || [];
-  for (const p of products) p._words = stems([p.name, p.category, p.desc, Object.values(p.props || {}).join(' ')].join(' '));
+  for (const p of products) p._name = stems(p.name), p._words = stems([p.name, p.category, p.desc, Object.values(p.props || {}).join(' ')].join(' '));
   catCache = { key, data: { categories: scraped.categories || [], products } };
   console.log(`Каталог: ${products.length} товаров${(feed.products || []).length ? ` (из фида ${feed.products.length})` : ''}`);
   return catCache.data;
@@ -169,7 +178,8 @@ function productsFor(query, limit = 12) {
   const q = [...stems(query)].filter((w) => !STOP.has(w));
   if (!q.length || !products.length) return [];
   return products
-    .map((p) => ({ p, score: q.reduce((n, w) => n + (p._words.has(w) ? (/\d/.test(w) ? 3 : 1) : 0), 0) }))
+    // Совпадение в названии весит больше, чем в описании: «полка 60» — это полка, а не стойка с полкой в тексте.
+    .map((p) => ({ p, score: q.reduce((n, w) => n + (p._words.has(w) ? (/\d/.test(w) ? 3 : 1) + (p._name.has(w) ? 2 : 0) : 0), 0) }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || a.p.price - b.p.price)
     .slice(0, limit)
@@ -185,25 +195,59 @@ function productLine(p) {
   return `- ${p.name} — ${price}${p.dims ? ', ' + p.dims : ''}${p.weight ? ', ' + p.weight : ''}${props ? ' (' + props + ')' : ''}${p.category ? ' [раздел: ' + p.category + ']' : ''}${p.url ? ' — ' + p.url : ''}`;
 }
 
-function catalogContext(recent) {
+// Карточка товара, которую посетитель открыл на сайте (страница приходит из виджета).
+const pagePath = (url) => {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, '').toLowerCase();
+  } catch {
+    return '';
+  }
+};
+function pageProduct(page) {
+  const p = pagePath(page);
+  if (!p || p.split('/').length < 4) return null; // /catalog/раздел/товар — минимум три уровня
+  return catalog().products.find((x) => x.url && pagePath(x.url) === p) || null;
+}
+
+function catalogContext(recent, page) {
   const { categories = [], products = [] } = catalog();
   if (!products.length && !categories.length) return '';
-  const found = productsFor(recent, IS_YANDEX ? 4 : 12);
+  const current = pageProduct(page);
+  const found = productsFor(recent, IS_YANDEX ? 4 : 12).filter((p) => p !== current);
   let out = '\n\nКАТАЛОГ (из ' + products.length + ' товаров на сайте)\n';
+  if (current) out += 'Посетитель сейчас смотрит карточку этого товара (на «этот», «эта», «сколько стоит?» отвечай про него):\n' + productLine(current) + '\n';
   if (!IS_YANDEX && categories.length) out += 'Разделы: ' + categories.slice(0, 60).map((c) => `${c.name} — ${c.url}`).join('; ') + '\n';
   out += found.length
     ? 'Возможные товары (розничные цены для Москвы; размеры В×Ш×Г; в регионах цена может отличаться):\n' + found.map(productLine).join('\n')
-    : 'По вопросу посетителя товары не найдены: если нужен конкретный товар, предложи раздел каталога или 3D-конфигуратор.';
+    : current ? '' : 'По вопросу посетителя товары не найдены: если нужен конкретный товар, предложи раздел каталога или 3D-конфигуратор.';
   return out;
+}
+
+// Что уже известно о посетителе: история для нейросети короткая, и без этого бот переспрашивает.
+function visitorFacts(v) {
+  const facts = [];
+  if (v.page) facts.push('страница, с которой пишет: ' + String(v.page).slice(0, 200));
+  if (v.lead) facts.push(`заявка уже отправлена (имя: ${v.lead.name || '—'}, контакт: ${v.lead.contact || '—'}, город: ${v.lead.city || '—'})`);
+  else {
+    const { findContact } = require('./simple');
+    const contact = v.msgs.filter((m) => m.from === 'visitor').map((m) => findContact(m.text || '')).filter(Boolean).pop();
+    if (contact) facts.push('посетитель уже оставил контакт: ' + contact + ' (не спрашивай его снова)');
+  }
+  return facts.length ? '\nО ПОСЕТИТЕЛЕ\n' + facts.map((f) => '- ' + f).join('\n') + '\n' : '';
 }
 
 function systemPrompt(v) {
   const today = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'full', timeStyle: 'short' }).format(new Date());
-  const recent = v.msgs.slice(-12).filter((m) => m.from === 'visitor').slice(-3).map((m) => m.text).join(' ');
+  // Для поиска по базе берём последние вопросы посетителя; самый свежий повторяем, чтобы он весил больше.
+  const asked = v.msgs.slice(-12).filter((m) => m.from === 'visitor').slice(-3).map((m) => m.text);
+  const recent = asked.concat(asked.slice(-1)).join(' ');
   return `Ты онлайн-консультант компании «Практик HOME» в чате на сайте praktik-home.ru. Сейчас ${today} (МСК).
 
 КАК ОТВЕЧАТЬ
 - Пиши по-русски, дружелюбно и по делу: обычно 1–4 коротких предложения. Обращайся на «вы».
+- Сначала прямо ответь на вопрос (цифра, да/нет, ссылка), потом при необходимости задай ОДИН уточняющий вопрос. Не здоровайся повторно, если уже здоровался в этом диалоге. Не пересказывай базу знаний целиком: бери только то, что отвечает на вопрос.
+- Если вопрос неясен («а сколько?», «а такая есть?»), опирайся на предыдущие сообщения диалога и на товар, который посетитель смотрит; если всё равно непонятно, коротко переспроси.
+- Если подходят несколько товаров, назови не больше трёх самых подходящих с ценой и ссылкой.
 - Отвечай ТОЛЬКО на основе БАЗЫ ЗНАНИЙ ниже. Ничего не выдумывай: ни цен, ни сроков, ни характеристик, ни адресов. Если ответа в базе нет, честно скажи, что уточнишь у менеджера, и предложи оставить контакт для связи.
 - Цену конкретного товара из каталога называй ориентиром со ссылкой на карточку. За расчётом проекта по размерам, комплектации и городу направляй в 3D-конфигуратор.
 - При подборе гардеробной уточни недостающие размеры ниши и что планируют хранить. Предлагай только варианты, размеры которых подтверждены в базе; при сомнении направляй в конфигуратор. Для вопроса «где купить» направляй в одноимённый раздел сайта.
@@ -224,8 +268,9 @@ ${v.lead ? '\nЗаявка от этого посетителя УЖЕ отпр�
 ЖИВОЙ МЕНЕДЖЕР
 Если посетитель прямо просит живого человека/оператора или недоволен, ответь, что передаёшь вопрос менеджеру, и в самом конце добавь служебный блок <handoff/>.
 
+${visitorFacts(v)}
 БАЗА ЗНАНИЙ
-${knowledge(recent) || '(по вопросу нет данных в базе знаний: предложи консультацию менеджера)'}${catalogContext(recent)}`;
+${knowledge(recent) || '(по вопросу нет данных в базе знаний: предложи консультацию менеджера)'}${catalogContext(recent, v.page)}`;
 }
 
 // ---------- Вызов модели ----------
@@ -328,11 +373,11 @@ function underLimit(v) {
 
 function history(v) {
   const out = [];
-  for (const m of v.msgs.slice(IS_YANDEX ? -6 : -30)) {
+  for (const m of v.msgs.slice(IS_YANDEX ? -10 : -30)) {
     const role = m.from === 'visitor' ? 'user' : 'assistant';
     let content = m.from === 'visitor' ? m.text : m.text || htmlToText(m.html) || (m.file ? `[файл: ${m.file.name}]` : '');
     if (!content) continue;
-    if (IS_YANDEX && m !== v.msgs.at(-1)) content = content.slice(0, 400);
+    if (IS_YANDEX && m !== v.msgs.at(-1)) content = content.slice(0, 300);
     const last = out[out.length - 1];
     if (last && last.role === role) last.content += '\n' + content;
     else out.push({ role, content });
@@ -346,4 +391,4 @@ function kbVersion() {
   return kbCache.key;
 }
 
-module.exports = { kbVersion, enabled, useLlm, BOT_MODE, KNOWLEDGE_DIR, LLM_DAILY_LIMIT, stems, productLine, htmlToText, catalog, productsFor, MODEL, API_URL, knowledge, systemPrompt, complete, parseReply, toHtml, toPlain, isActive, underLimit, history };
+module.exports = { LEARNED_FILE, pageProduct, kbVersion, enabled, useLlm, BOT_MODE, KNOWLEDGE_DIR, LLM_DAILY_LIMIT, stems, productLine, htmlToText, catalog, productsFor, MODEL, API_URL, knowledge, systemPrompt, complete, parseReply, toHtml, toPlain, isActive, underLimit, history };
