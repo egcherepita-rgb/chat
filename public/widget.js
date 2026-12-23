@@ -59,6 +59,11 @@
     '.btn::before,.btn::after{content:"";position:absolute;inset:-1px;border-radius:50%;border:2px solid ' + cfg.button + ';z-index:-1;animation:sc-pulse 2.6s ease-out infinite}' +
     '.btn::after{animation-delay:1.3s}' +
     '.btn.shake{animation:sc-shake .8s ease}' +
+    // Непрочитанный ответ: кнопка «зовёт» красными кольцами, чаще покачивается.
+    '.btn.alert::before,.btn.alert::after{border-color:#ff3b30;animation-duration:1.4s}' +
+    '.btn.alert::after{animation-delay:.7s}' +
+    '.badge.pop{animation:sc-badge .5s ease}' +
+    '@keyframes sc-badge{0%{transform:scale(.3)}60%{transform:scale(1.35)}100%{transform:scale(1)}}' +
     '@keyframes sc-pulse{0%{transform:scale(1);opacity:.9}100%{transform:scale(1.8);opacity:0}}' +
     '@keyframes sc-shake{0%,100%{transform:rotate(0)}15%{transform:rotate(-14deg) scale(1.1)}30%{transform:rotate(12deg) scale(1.1)}45%{transform:rotate(-10deg)}60%{transform:rotate(8deg)}75%{transform:rotate(-4deg)}}' +
     '@keyframes sc-pop{0%{opacity:0;transform:translateY(16px) scale(.92)}70%{transform:translateY(-3px) scale(1.01)}100%{opacity:1;transform:none}}' +
@@ -92,6 +97,12 @@
     '.teaser .who i{width:8px;height:8px;border-radius:50%;background:#34c759;box-shadow:0 0 8px #34c759;animation:sc-dot 1.5s infinite}' +
     '.teaser span{display:block;font-weight:600;font-size:17px}' +
     '.teaser u{display:inline-block;margin-top:12px;background:linear-gradient(145deg,#ffb15c,' + cfg.button + ');color:#fff;text-decoration:none;font-weight:600;font-size:13px;padding:8px 16px;border-radius:20px;box-shadow:0 4px 14px rgba(255,122,26,.45)}' +
+    '.note{position:fixed;bottom:98px;' + side + ':20px;width:300px;max-width:calc(100vw - 40px);color:#1c1c1e;padding:14px 34px 14px 16px;border-radius:22px;border-bottom-' + side + '-radius:8px;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;cursor:pointer;display:none;animation:sc-pop .45s ease}' +
+    '.note .who{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:' + cfg.color + ';margin-bottom:5px}' +
+    '.note .who i{width:8px;height:8px;border-radius:50%;background:#ff3b30;box-shadow:0 0 8px #ff3b30;animation:sc-dot 1.2s infinite}' +
+    '.note .txt{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}' +
+    '.note u{display:inline-block;margin-top:8px;color:' + cfg.color + ';text-decoration:none;font-weight:600;font-size:13px}' +
+    '.note b{position:absolute;top:8px;right:12px;font-weight:400;font-size:18px;color:#8e8e93;cursor:pointer}' +
     '.teaser b{position:absolute;top:8px;right:12px;font-weight:400;font-size:18px;color:#8e8e93;cursor:pointer}' +
     '@media (max-width:480px){.panel{' + side + ':0;bottom:0;width:100vw;max-width:100vw;height:100%;max-height:100%;border-radius:0}}' +
     '</style>' +
@@ -99,6 +110,7 @@
     '<svg viewBox="0 0 24 24"><path d="M12 3C6.5 3 2 6.6 2 11c0 2.4 1.3 4.6 3.4 6.1L4.5 21l4.2-2.3c1 .2 2.1.3 3.3.3 5.5 0 10-3.6 10-8s-4.5-8-10-8z"/></svg>' +
     '<span class="badge"></span></button>' +
     '<div class="teaser glass"><div class="who"><i></i>Консультант онлайн</div><span></span><u>Задать вопрос</u><b aria-label="Скрыть">&times;</b></div>' +
+    '<div class="note glass" role="status" aria-live="polite"><div class="who"><i></i>Новое сообщение</div><div class="txt"></div><u>Открыть чат →</u><b aria-label="Скрыть">&times;</b></div>' +
     '<div class="panel glass" role="dialog" aria-label="' + cfg.title + '">' +
     '<div class="head"><span class="title"></span><button class="close" type="button" aria-label="Закрыть">&times;</button></div>' +
     '<div class="list"></div>' +
@@ -109,7 +121,7 @@
   var $ = function (s) { return root.querySelector(s); };
   var btn = $('.btn'), badge = $('.badge'), panel = $('.panel'), list = $('.list');
   var form = $('.form'), input = $('textarea');
-  var teaser = $('.teaser');
+  var teaser = $('.teaser'), note = $('.note'), noteText = $('.note .txt');
   $('.title').textContent = cfg.title;
   teaser.querySelector('span').textContent = cfg.greeting;
 
@@ -186,30 +198,128 @@
     }
   }
 
-  function unread(msgs) {
-    var count = 0;
-    msgs.forEach(function (m) { if (m.from === 'op' && m.id > seen) count++; });
-    return count;
-  }
-
   var pendingUnread = 0;
-  function handle(msgs, typing) {
+  // live = сообщения пришли сейчас (а не подгрузка истории при открытии страницы).
+  function handle(msgs, typing, live) {
+    var fresh = msgs.filter(function (m) { return m.from === 'op' && m.id > seen && m.id > lastId; });
     msgs.forEach(render);
     if (typing !== undefined) setTyping(typing);
-    if (isOpen) markSeen();
-    else {
-      pendingUnread += unread(msgs.filter(function (m) { return m.id > seen; }));
-      badge.textContent = pendingUnread;
-      badge.style.display = pendingUnread ? 'block' : 'none';
+    if (isOpen && !document.hidden) return markSeen();
+    if (!fresh.length) return;
+    if (!isOpen) {
+      pendingUnread += fresh.length;
+      showUnread(fresh[fresh.length - 1]);
     }
+    var maxId = fresh[fresh.length - 1].id;
+    if (live && Number(store('chimed') || 0) < maxId) {
+      store('chimed', String(maxId)); // один звук на все открытые вкладки
+      chime();
+    }
+    if (document.hidden) blinkTitle(true);
+  }
+
+  // Короткий текст ответа для всплывающего превью.
+  function preview(m) {
+    var t = m.text;
+    if (!t && m.html) {
+      var d = document.createElement('div');
+      d.innerHTML = m.html; // HTML уже экранирован на сервере
+      t = d.textContent;
+    }
+    t = (t || '').replace(/\s+/g, ' ').trim();
+    if (!t && m.file) t = m.file.kind === 'image' ? '🖼 Фото' : '📎 ' + m.file.name;
+    return t.length > 160 ? t.slice(0, 157) + '…' : t;
+  }
+
+  function showUnread(m) {
+    badge.textContent = pendingUnread > 9 ? '9+' : pendingUnread;
+    badge.style.display = 'block';
+    badge.classList.remove('pop');
+    void badge.offsetWidth;
+    badge.classList.add('pop');
+    btn.classList.add('alert');
+    btn.setAttribute('aria-label', 'Открыть чат: новых сообщений ' + pendingUnread);
+    teaser.style.display = 'none';
+    noteText.textContent = preview(m);
+    note.style.display = 'none';
+    void note.offsetWidth;
+    note.style.display = 'block';
+    shake();
   }
 
   function markSeen() {
-    seen = lastId;
-    store('seen', String(seen));
+    if (lastId > seen) {
+      seen = lastId;
+      store('seen', String(seen));
+    }
     pendingUnread = 0;
     badge.style.display = 'none';
+    btn.classList.remove('alert');
+    btn.setAttribute('aria-label', 'Открыть чат');
+    note.style.display = 'none';
+    blinkTitle(false);
   }
+
+  // Мигающий заголовок вкладки, пока посетитель на другой вкладке.
+  var baseTitle = '', titleTimer = null;
+  function blinkTitle(on) {
+    if (on && !titleTimer) {
+      baseTitle = document.title;
+      var flip = false;
+      titleTimer = setInterval(function () {
+        flip = !flip;
+        document.title = flip ? '💬 Новое сообщение' : baseTitle;
+      }, 1000);
+    } else if (!on && titleTimer) {
+      clearInterval(titleTimer);
+      titleTimer = null;
+      document.title = baseTitle;
+    }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    blinkTitle(false);
+    if (isOpen) markSeen();
+  });
+
+  // Негромкий двухтоновый сигнал. Браузер разрешает звук только после любого
+  // действия посетителя на странице (клик, клавиша), поэтому готовим его заранее.
+  var audio = null;
+  function unlockAudio() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!audio && AC) audio = new AC();
+      if (audio && audio.state === 'suspended') audio.resume();
+    } catch (e) {}
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
+    document.addEventListener(ev, unlockAudio, { capture: true, passive: true });
+  });
+  function chime() {
+    if (!audio || audio.state !== 'running') return;
+    try {
+      var t = audio.currentTime;
+      [[880, 0], [1320, 0.13]].forEach(function (n) {
+        var o = audio.createOscillator(), g = audio.createGain();
+        o.type = 'sine';
+        o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.0001, t + n[1]);
+        g.gain.exponentialRampToValueAtTime(0.18, t + n[1] + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + 0.35);
+        o.connect(g);
+        g.connect(audio.destination);
+        o.start(t + n[1]);
+        o.stop(t + n[1] + 0.4);
+      });
+    } catch (e) {}
+  }
+
+  // Прочитано в другой вкладке: снимаем значок и здесь.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== 'sitechat_seen') return;
+    seen = Number(e.newValue || 0);
+    if (lastId <= seen) markSeen();
+  });
 
   function request(method, path, body, cb) {
     var xhr = new XMLHttpRequest();
@@ -230,7 +340,7 @@
     polling = true;
     (function loop() {
       request('GET', '/api/poll?wait=1&visitor=' + visitor + '&after=' + lastId, null, function (err, data) {
-        if (!err && data) handle(data.msgs, data.typing);
+        if (!err && data) handle(data.msgs, data.typing, true);
         setTimeout(loop, err ? 5000 : 300);
       });
     })();
@@ -266,7 +376,10 @@
   function toggle(open) {
     isOpen = open;
     teaser.style.display = 'none';
+    note.style.display = 'none';
     panel.classList.toggle('open', open);
+    // Открытый чат остаётся открытым при переходе на другую страницу сайта.
+    try { sessionStorage.setItem('sitechat_open', open ? '1' : ''); } catch (e) {}
     if (open) {
       markSeen();
       list.scrollTop = list.scrollHeight;
@@ -280,6 +393,10 @@
       store('teaser', '1');
       if (!pendingUnread) badge.style.display = 'none';
     } else toggle(true);
+  };
+  note.onclick = function (e) {
+    if (e.target.tagName === 'B') note.style.display = 'none';
+    else toggle(true);
   };
   btn.onclick = function () { toggle(!isOpen); };
   $('.close').onclick = function () { toggle(false); };
@@ -300,12 +417,18 @@
   bubble('op').textContent = cfg.greeting;
 
   // Время от времени кнопка покачивается, чтобы привлечь внимание.
-  setInterval(function () {
-    if (isOpen) return;
+  function shake() {
     btn.classList.remove('shake');
     void btn.offsetWidth;
     btn.classList.add('shake');
-  }, 9000);
+  }
+  // Обычно раз в 10 секунд, а при непрочитанном ответе — каждые 4.
+  var tick = 0;
+  setInterval(function () {
+    if (isOpen) return;
+    tick++;
+    if (pendingUnread ? tick % 2 === 0 : tick % 5 === 0) shake();
+  }, 2000);
 
   // Чат виден только в рабочее время по Москве: data-hours="8-18", data-days="1-5" (пн–пт).
   function workingTime() {
@@ -345,6 +468,10 @@
         if (!err && data) handle(data.msgs);
         poll();
       });
+      var wasOpen = false;
+      try { wasOpen = sessionStorage.getItem('sitechat_open') === '1'; } catch (e) {}
+      // На телефоне чат занимает весь экран, поэтому там сам не открываем.
+      if (wasOpen && window.innerWidth > 480) toggle(true);
     }
   }
   if (document.body) mount();
